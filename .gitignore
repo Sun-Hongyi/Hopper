@@ -1,0 +1,11 @@
+# Gradle build output
+.gradle/
+build/
+
+# Datasets: large, download them, never commit
+data/
+*.fvecs
+*.ivecs
+
+# Editor settings
+.vscode/
