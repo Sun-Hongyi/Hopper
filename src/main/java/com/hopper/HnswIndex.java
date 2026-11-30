@@ -2,11 +2,9 @@ package com.hopper;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.PriorityQueue;
 import java.util.Random;
-import java.util.Set;
 
 public class HnswIndex {
     private final FlatVectors vectors; //the vectors themselves
@@ -20,6 +18,11 @@ public class HnswIndex {
     private int entryPoint = -1; //id where every search starts (-1 = empty)
     private int maxLevel = -1; //highest layer in the graph
 
+    //"visited" marks for searchLayer: visitedMark[id] == visitGeneration means "visited in this search".
+    //Bumping the generation clears every mark at once, so no HashSet and no clearing loop per search.
+    private int[] visitedMark = new int[1024];
+    private int visitGeneration = 0;
+
     //constructor: fixed seed, so the same inserts always build the same graph
     public HnswIndex(int dimension, int m, int efConstruction) {
         this(dimension, m, efConstruction, 42);
@@ -27,10 +30,15 @@ public class HnswIndex {
 
     //constructor with a chosen random seed
     public HnswIndex(int dimension, int m, int efConstruction, long seed) {
+        this(dimension, m, efConstruction, seed, 1024);
+    }
+
+    //constructor with a seed and the expected number of vectors (avoids grow-and-copy when loading big datasets)
+    public HnswIndex(int dimension, int m, int efConstruction, long seed, int initialCapacity) {
         if (m < 2 || efConstruction < 1) {
             throw new IllegalArgumentException("need m >= 2 and efConstruction >= 1");
         }
-        this.vectors = new FlatVectors(dimension, 1024);
+        this.vectors = new FlatVectors(dimension, initialCapacity);
         this.m = m;
         this.maxM0 = 2 * m;
         this.efConstruction = efConstruction;
@@ -141,22 +149,19 @@ public class HnswIndex {
     //`candidates` must be sorted closest first, with distances measured from the base node.
     private List<Integer> selectNeighbours(List<SearchResult> candidates, int max) {
         List<Integer> chosen = new ArrayList<>();
-        List<float[]> chosenVectors = new ArrayList<>();
         for (SearchResult c : candidates) {
             if (chosen.size() >= max) {
                 break;
             }
-            float[] cv = vectors.get(c.id());
             boolean keep = true;
-            for (float[] s : chosenVectors) {
-                if (Distance.l2Squared(cv, s) < c.distance()) {
+            for (int s : chosen) {
+                if (distanceBetween(c.id(), s) < c.distance()) {
                     keep = false; //an already-chosen neighbour is closer to it: it's "covered"
                     break;
                 }
             }
             if (keep) {
                 chosen.add(c.id());
-                chosenVectors.add(cv);
             }
         }
         return chosen;
@@ -172,13 +177,12 @@ public class HnswIndex {
             return;
         }
 
-        float[] base = vectors.get(from);
         List<SearchResult> all = new ArrayList<>();
         for (int i = 0; i < node.linkCount[layer]; i++) {
             int n = node.links[layer][i];
-            all.add(new SearchResult(n, Distance.l2Squared(base, vectors.get(n))));
+            all.add(new SearchResult(n, distanceBetween(from, n)));
         }
-        all.add(new SearchResult(to, Distance.l2Squared(base, vectors.get(to))));
+        all.add(new SearchResult(to, distanceBetween(from, to)));
         all.sort((a, b) -> Float.compare(a.distance(), b.distance()));
 
         List<Integer> keep = selectNeighbours(all, capacity);
@@ -186,6 +190,17 @@ public class HnswIndex {
         for (int n : keep) {
             node.links[layer][node.linkCount[layer]++] = n;
         }
+    }
+
+    //distance from a query to stored vector `id`, read straight from the flat array (no copy)
+    private float distanceTo(float[] query, int id) {
+        return Distance.l2Squared(query, vectors.rawData(), id * vectors.getDimension());
+    }
+
+    //distance between two stored vectors (no copies)
+    private float distanceBetween(int a, int b) {
+        int dim = vectors.getDimension();
+        return Distance.l2Squared(vectors.rawData(), a * dim, b * dim, dim);
     }
 
     //building blocks
@@ -221,8 +236,15 @@ public class HnswIndex {
     // SEARCH-LAYER: explore one layer starting from `start`;
     // return the ef closest nodes found, closest first
     List<SearchResult> searchLayer(float[] query, int start, int ef, int layer) {
-        // 1. set up
-        Set<Integer> visited = new HashSet<>();
+        // 1. set up: start a fresh "visited" generation (instead of a new HashSet)
+        if (visitedMark.length < vectors.getSize()) {
+            visitedMark = Arrays.copyOf(visitedMark, Math.max(vectors.getSize(), visitedMark.length * 2));
+        }
+        if (visitGeneration == Integer.MAX_VALUE) { //practically never: reset after ~2 billion searches
+            Arrays.fill(visitedMark, 0);
+            visitGeneration = 0;
+        }
+        int generation = ++visitGeneration;
 
         // candidates: MIN-heap, closest on top (what to explore next)
         PriorityQueue<SearchResult> candidates =
@@ -232,9 +254,8 @@ public class HnswIndex {
         PriorityQueue<SearchResult> results =
                 new PriorityQueue<>((a, b) -> Float.compare(b.distance(), a.distance()));
 
-        float startDistance = Distance.l2Squared(query, vectors.get(start));
-        SearchResult first = new SearchResult(start, startDistance);
-        visited.add(start);
+        SearchResult first = new SearchResult(start, distanceTo(query, start));
+        visitedMark[start] = generation;
         candidates.add(first);
         results.add(first);
 
@@ -248,13 +269,17 @@ public class HnswIndex {
                 break;
             }
 
-            for (int n : neighbours(c.id(), layer)) {
-                if (visited.contains(n)) {
+            Node node = nodes.get(c.id());
+            int[] links = node.links[layer];
+            int count = node.linkCount[layer];
+            for (int i = 0; i < count; i++) {                    // read links directly (no copy)
+                int n = links[i];
+                if (visitedMark[n] == generation) {
                     continue;                                    // already checked
                 }
-                visited.add(n);
+                visitedMark[n] = generation;
 
-                float d = Distance.l2Squared(query, vectors.get(n));
+                float d = distanceTo(query, n);
                 if (results.size() < ef || d < results.peek().distance()) {
                     SearchResult r = new SearchResult(n, d);
                     candidates.add(r);                           // explore it later
