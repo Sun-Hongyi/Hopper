@@ -40,7 +40,9 @@ public class FlatVectors {
         if (id < 0 || id >= size) {
             throw new IndexOutOfBoundsException("Invalid id: " + id + " (size " + size + ")");
         }
+        //finds the first component of the vector of id required
         int start = id * dimension;
+        //gives the vector with the id required
         return Arrays.copyOfRange(data, start, start + dimension);
     }
 
