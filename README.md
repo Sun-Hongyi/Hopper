@@ -30,6 +30,8 @@ Single thread, one query at a time, JVM warmed up before timing. Recall is measu
 
 ### Hopper vs FAISS vs brute force
 
+![Recall vs speed on SIFT1M](docs/recall-vs-qps-sift.png)
+
 | ef | Hopper recall@10 | FAISS recall@10 | Hopper queries/s | FAISS queries/s | Hopper p99 (ms) | Hopper vs brute force |
 |---|---|---|---|---|---|---|
 | 10 | 70.93% | 71.57% | 21,665 | 47,631 | 0.076 | 1,009× |
@@ -134,6 +136,9 @@ src/test/java/com/hopper/
   …                      JUnit 5 tests for every class
 benchmarks/
   faiss_baseline.py      FAISS comparison script
+  plot_results.py        draws the recall-vs-speed chart from results/
+docs/
+  recall-vs-qps-sift.png
 ```
 
 ## Getting started
@@ -176,7 +181,12 @@ pip install faiss-cpu numpy
 python benchmarks/faiss_baseline.py data/sift
 ```
 
-Results are printed as tables and saved as CSV files in `results/`.
+Results are printed as tables and saved as CSV files in `results/`. To redraw the chart from them:
+
+```bash
+pip install matplotlib
+python benchmarks/plot_results.py
+```
 
 ## Roadmap
 
