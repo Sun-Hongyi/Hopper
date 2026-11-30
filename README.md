@@ -1,14 +1,14 @@
 # Hopper
 
-**A vector database built from scratch in Java**, using an HNSW index for fast approximate nearest-neighbour search, benchmarked on SIFT1M.
+**A vector database built from scratch in Java**, using an HNSW index for fast approximate nearest-neighbour search.
 
-> 🚧 **Work in progress.** Phases 1 (foundation) and 2 (HNSW index) are complete: **99.8% recall@10 on siftsmall**. SIFT1M benchmarks are next.
+On **SIFT1M** (1M × 128-d vectors), Hopper reaches **97.5% recall@10 at 4,663 queries/sec**, **217× faster than exact brute-force search**, with **recall matching FAISS within 0.7 percentage points** at every setting and throughput **within ~2.3× of FAISS** (single-threaded, same machine, same parameters).
 
 ## What is this?
 
 Hopper stores vectors (lists of numbers, e.g. from an embedding model) and finds the ones closest to a query vector. The goal is fast, accurate similarity search, the core of semantic search, recommendations and RAG systems.
 
-Everything is implemented from scratch: the distance function, the storage, the search algorithms and the dataset loader. No vector-search libraries are used inside the engine. FAISS will be used **only** as an external benchmark for comparison.
+Everything is implemented from scratch: the distance function, the storage, the search algorithms and the dataset loader. No vector-search libraries are used inside the engine. FAISS is used **only** as an external benchmark for comparison.
 
 ## Status
 
@@ -16,24 +16,69 @@ Everything is implemented from scratch: the distance function, the storage, the 
 |---|---|---|
 | 1 | Foundation: distance, storage, brute-force search, dataset loader, recall | ✅ Done |
 | 2 | HNSW index: search-layer, insert, multi-layer search, heuristic neighbour selection | ✅ Done |
-| 3 | Benchmarks on SIFT1M + FAISS comparison | 🚧 Next |
+| 3 | Benchmarks on SIFT1M, performance work, FAISS comparison | ✅ Done |
 | 4 | Persistence: snapshots, write-ahead log, crash recovery | ⏳ Planned |
 | 5 | REST API (Spring Boot), concurrency, metadata filtering | ⏳ Planned |
 | 6 | Full-stack demo (React), Docker, CI/CD, AWS deployment | ⏳ Planned |
 
-## First results
+## Results: SIFT1M
 
-**siftsmall** (10,000 × 128-d base vectors, 100 queries), `m = 16`, `efConstruction = 200`, checked against the official ground truth:
+1,000,000 base vectors, 10,000 queries, 128 dimensions. `m = 16`, `efConstruction = 200`, k = 10.
+Single thread, one query at a time, JVM warmed up before timing. Recall is measured against the official ground truth. Apple Silicon MacBook Pro, Java 25.
 
-| ef | Recall@10 |
-|---|---|
-| 10 | 93.4% |
-| 50 | 99.6% |
-| 100 | 99.8% |
+### Hopper vs FAISS vs brute force
 
-`ef` is the speed/accuracy dial: a larger `ef` explores more of the graph, so it gets higher recall but takes longer per query. Proper throughput and latency numbers (with JVM warm-up and percentiles) will come from the SIFT1M benchmarks in phase 3.
+| ef | Hopper recall@10 | FAISS recall@10 | Hopper queries/s | FAISS queries/s | Hopper p99 (ms) | Hopper vs brute force |
+|---|---|---|---|---|---|---|
+| 10 | 70.93% | 71.57% | 21,665 | 47,631 | 0.076 | 1,009× |
+| 20 | 83.98% | 84.60% | 14,081 | 31,366 | 0.110 | 656× |
+| 40 | 92.76% | 93.36% | 7,365 | 18,443 | 0.488 | 343× |
+| **80** | **97.48%** | **97.75%** | **4,663** | **10,858** | **0.292** | **217×** |
+| 120 | 98.80% | 98.90% | 3,333 | 7,447 | 0.397 | 155× |
+| 200 | 99.54% | 99.59% | 2,159 | 4,607 | 0.613 | 101× |
+| 400 | 99.86% | 99.88% | 1,145 | 2,282 | 1.257 | 53× |
 
-**What I learned:** the simple neighbour selection (link each new vector to its `m` closest) scored well on random data but underperformed on SIFT. SIFT is **clustered**, so a node's closest neighbours all sit in the same cluster, clusters become poorly connected, and searches get stuck in the wrong region. Implementing the paper's **heuristic neighbour selection** (Algorithm 4) fixed this. It only keeps a candidate if it's closer to the new vector than to any neighbour already chosen, so links spread out in different directions and clusters stay connected.
+| | Hopper | FAISS |
+|---|---|---|
+| Build time (1M vectors) | 435 s | 189 s |
+| Index memory | ~721 MB | – |
+| Exact brute force | 21.5 queries/s | – |
+
+**Reading the results**
+
+- **`ef` is the speed/accuracy dial.** A higher `ef` explores more of the graph, so recall goes up and throughput goes down.
+- **HNSW scales; brute force doesn't.** On siftsmall (10k vectors), HNSW was up to 28× faster than brute force. On SIFT1M (100× more data), brute force became ~100× slower while HNSW slowed only a few times, so the speed-up grew to 217× at 97.5% recall.
+- **The recall matches FAISS's.** At every `ef`, Hopper's recall is within 0.7 percentage points of FAISS's. The graphs are built to the same quality, which is a strong check that the implementation is correct.
+- **The throughput gap (~2–2.5×) has known causes:**
+  1. **SIMD:** FAISS computes distances with vectorised C++ instructions, while Hopper's distance loop handles one number per step.
+  2. **Allocation:** Hopper's search heaps hold a `SearchResult` object per candidate, while FAISS uses primitive arrays.
+  3. **Language/runtime:** C++ gives tighter control of memory layout and has no garbage collector.
+
+  Each of these is a possible next optimisation (e.g. Java's Vector API for SIMD, primitive heaps).
+
+### siftsmall (10k vectors, 100 queries)
+
+| ef | Hopper recall@10 | FAISS recall@10 | Hopper queries/s | FAISS queries/s |
+|---|---|---|---|---|
+| 10 | 93.40% | 91.70% | 52,137 | 139,868 |
+| 40 | 99.60% | 99.40% | 25,988 | 51,656 |
+| 120 | 100.00% | 100.00% | 11,683 | 23,181 |
+
+## Engineering notes
+
+**Clustered data needs heuristic neighbour selection.** The first version linked each new vector to its `m` closest neighbours. It scored well on random data but underperformed on SIFT. SIFT is clustered, so a node's closest neighbours all sit in the same cluster, clusters become poorly connected, and searches get stuck in the wrong region. Implementing the paper's heuristic (Algorithm 4), which keeps a candidate only if it's closer to the new vector than to any neighbour already chosen, spreads links out and fixed recall (99.8% recall@10 on siftsmall at ef=100).
+
+**Removing allocation from the hot path.** Targeted changes, measured on 50k clustered 128-d vectors:
+- distances read straight from the flat vector array instead of copying each vector out first
+- a generation-stamped `int[]` "visited" set instead of a new `HashSet<Integer>` per search
+- neighbour lists iterated in place instead of copied
+
+| | Before | After |
+|---|---|---|
+| Build (50k vectors) | 22.4 s | 14.3 s (**36% faster**) |
+| Search at ef=100 | ~4,840 queries/s | ~7,870 queries/s (**63% faster**) |
+
+Recall was unchanged, and all tests still pass.
 
 ## What's built
 
@@ -43,12 +88,14 @@ Everything is implemented from scratch: the distance function, the storage, the 
   - **INSERT**: assigns each vector a random top layer (exponentially fewer nodes per layer), finds its neighbours on each layer it lives on, and links them in both directions. A neighbour that goes over its link limit is pruned back.
   - **SELECT-NEIGHBOURS**: the heuristic described above.
   - Links are stored in fixed-capacity `int[]` arrays per layer (`m` on upper layers, `2m` on layer 0). A seeded RNG makes graph builds reproducible.
-- **`Distance`**: squared Euclidean (L2) distance. The square root is skipped because it doesn't change which vector is closest, and this function runs millions of times per benchmark.
-- **`FlatVectors`**: stores all vectors in **one contiguous `float[]`** (vector `id` starts at `id × dimension`). It grows by doubling. A primitive array avoids per-number object overhead (`List<Float>` would use ~5× the memory) and keeps data cache-friendly.
-- **`BruteForceIndex`**: exact k-nearest-neighbour search. It checks every vector and keeps the best k with a **max-heap** (O(n log k)). It is used as the correctness reference ("answer key") for HNSW, and as the speed baseline.
+- **`Distance`**: squared Euclidean (L2) distance, including no-copy versions that read directly from the flat storage array.
+- **`FlatVectors`**: stores all vectors in **one contiguous `float[]`** (vector `id` starts at `id × dimension`). It grows by doubling. A primitive array avoids per-number object overhead and keeps data cache-friendly.
+- **`BruteForceIndex`**: exact k-nearest-neighbour search with a max-heap (O(n log k)). It is the correctness reference ("answer key") for HNSW, and the speed baseline.
+- **`SiftBenchmark`**: benchmark runner reporting build time, memory, brute-force baseline, and recall@10, queries/sec and p50/p99 latency per `ef`.
 - **`VecsReader`**: loads `.fvecs` / `.ivecs` benchmark files (little-endian binary).
 - **`Recall`**: recall@k, the fraction of the true top-k neighbours a search returns.
 - **`SearchResult`**: `(id, distance)` record returned by searches.
+- **`benchmarks/faiss_baseline.py`**: runs FAISS `IndexHNSWFlat` with identical settings, for comparison.
 
 ## Testing
 
@@ -67,58 +114,77 @@ Everything is implemented from scratch: the distance function, the storage, the 
 - **Squared L2 distance**: same ranking as L2, and cheaper to compute.
 - **Flat primitive storage**: one allocation, fewer objects for the garbage collector, sequential memory access.
 - **Fixed-capacity link arrays**: HNSW caps links per node, so each node's neighbour lists are plain `int[]` arrays that never need to grow.
-- **Heuristic neighbour selection**: needed for good recall on clustered, real-world data (see above).
+- **Heuristic neighbour selection**: needed for good recall on clustered, real-world data.
 
 ## Project structure
 
 ```
 src/main/java/com/hopper/
   HnswIndex.java         HNSW index: search-layer, insert, k-NN search, neighbour selection
-  Distance.java          squared L2 distance
+  Distance.java          squared L2 distance (plus no-copy versions)
   FlatVectors.java       contiguous vector storage
   SearchResult.java      (id, distance) result
   BruteForceIndex.java   exact k-NN search (reference implementation)
   VecsReader.java        .fvecs / .ivecs dataset reader
   Recall.java            recall@k evaluation
+  SiftBenchmark.java     benchmark runner
 src/test/java/com/hopper/
   …                      JUnit 5 tests for every class
+benchmarks/
+  faiss_baseline.py      FAISS comparison script
 ```
 
 ## Getting started
 
-**Requirements:** Java 21+ (the wrapper downloads Gradle automatically)
+**Requirements:** Java 21+ (the Gradle wrapper downloads Gradle automatically)
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/hopper-vectordb.git
+git clone https://github.com/Sun-Hongyi/hopper-vectordb.git
 cd hopper-vectordb
 ./gradlew test
 ```
 
-### Dataset (optional, for the real-data tests)
+### Datasets
 
-Tests that use SIFT are skipped automatically if the data isn't present. To enable them:
+Datasets are git-ignored. Tests that use SIFT are skipped automatically if the data isn't present.
 
 ```bash
 mkdir -p data && cd data
-curl -O ftp://ftp.irisa.fr/local/texmex/corpus/siftsmall.tar.gz
-tar -xzf siftsmall.tar.gz
+curl -O ftp://ftp.irisa.fr/local/texmex/corpus/siftsmall.tar.gz   # 10k vectors, a few MB
+curl -O ftp://ftp.irisa.fr/local/texmex/corpus/sift.tar.gz        # SIFT1M, ~160 MB
+tar -xzf siftsmall.tar.gz && tar -xzf sift.tar.gz
+cd ..
 ```
 
-To see the HNSW results on siftsmall:
+SIFT comes from the [Texmex corpus](http://corpus-texmex.irisa.fr/).
+
+### Benchmarks
 
 ```bash
-./gradlew test --tests HnswSiftTest --info | grep siftsmall
+./gradlew benchmark -Pdataset=data/siftsmall          # seconds
+./gradlew benchmark -Pdataset=data/sift               # ~8 minutes (most of it building the index)
+./gradlew benchmark -Pdataset=data/sift -Pm=32 -PefConstruction=400   # other settings
 ```
 
-Datasets are git-ignored. SIFT comes from the [Texmex corpus](http://corpus-texmex.irisa.fr/).
+FAISS comparison:
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install faiss-cpu numpy
+python benchmarks/faiss_baseline.py data/sift
+```
+
+Results are printed as tables and saved as CSV files in `results/`.
 
 ## Roadmap
 
 - [x] Distance, storage, brute-force search, dataset loader, recall
 - [x] HNSW index, target recall@10 ≥ 95% on siftsmall (achieved 99.8%)
-- [ ] SIFT1M benchmarks: build time, QPS, p50/p99 latency, memory, recall-vs-speed curve
-- [ ] Comparison with FAISS on the same machine
-- [ ] Performance: read vectors straight from the flat array (no copies), primitive visited set
+- [x] SIFT1M benchmarks: build time, QPS, p50/p99 latency, memory, recall-vs-speed
+- [x] Comparison with FAISS on the same machine
+- [x] Performance: no-copy distance reads, primitive visited set
+- [ ] SIMD distance with Java's Vector API; primitive heaps
+- [ ] Multi-threaded index construction
 - [ ] Persistence and crash recovery
 - [ ] REST API, concurrency, metadata filtering
 - [ ] Full-stack semantic-search demo, deployed on AWS
@@ -127,3 +193,4 @@ Datasets are git-ignored. SIFT comes from the [Texmex corpus](http://corpus-texm
 
 - Malkov & Yashunin, *Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs* ([arXiv:1603.09320](https://arxiv.org/abs/1603.09320))
 - Jégou et al., Texmex SIFT datasets
+- [FAISS](https://github.com/facebookresearch/faiss), used for comparison only

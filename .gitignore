@@ -9,3 +9,6 @@ data/
 
 # Editor settings
 .vscode/
+
+# Python virtual environment (for the FAISS script)
+.venv/

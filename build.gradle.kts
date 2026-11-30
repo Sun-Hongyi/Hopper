@@ -23,3 +23,17 @@ tasks.test {
     useJUnitPlatform()
     testLogging { events("passed", "failed", "skipped") }
 }
+
+// ./gradlew benchmark -Pdataset=data/sift
+tasks.register<JavaExec>("benchmark") {
+    group = "verification"
+    description = "Benchmarks HnswIndex on a SIFT-format dataset"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.hopper.SiftBenchmark")
+    jvmArgs("-Xmx6g")
+    args(
+        project.findProperty("dataset")?.toString() ?: "data/siftsmall",
+        project.findProperty("m")?.toString() ?: "16",
+        project.findProperty("efConstruction")?.toString() ?: "200"
+    )
+}

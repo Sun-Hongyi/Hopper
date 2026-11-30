@@ -53,4 +53,9 @@ public class FlatVectors {
     public int getDimension() {
         return dimension;
     }
+
+    //the internal array itself, for fast no-copy reads inside the package (never modify it outside FlatVectors)
+    float[] rawData() {
+        return data;
+    }
 }
