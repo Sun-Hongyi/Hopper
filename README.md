@@ -1,5 +1,7 @@
 # Hopper
 
+![Tests](https://github.com/Sun-Hongyi/Hopper/actions/workflows/test.yml/badge.svg)
+
 **A vector database built from scratch in Java**, using an HNSW index for fast approximate nearest-neighbour search.
 
 On **SIFT1M** (1M × 128-d vectors), Hopper reaches **97.5% recall@10 at 4,663 queries/sec**, **217× faster than exact brute-force search**, with **recall matching FAISS within 0.7 percentage points** at every setting and throughput **within ~2.3× of FAISS** (single-threaded, same machine, same parameters).
@@ -19,7 +21,7 @@ Everything is implemented from scratch: the distance function, the storage, the 
 | 3 | Benchmarks on SIFT1M, performance work, FAISS comparison | ✅ Done |
 | 4 | Persistence: snapshots, write-ahead log, crash recovery | ⏳ Planned |
 | 5 | REST API (Spring Boot), concurrency, metadata filtering | ⏳ Planned |
-| 6 | Full-stack demo (React), Docker, CI/CD, AWS deployment | ⏳ Planned |
+| 6 | Full-stack demo (React), Docker, CD, AWS deployment (CI already runs on every push) | ⏳ Planned |
 
 ## Results: SIFT1M
 
@@ -139,8 +141,8 @@ benchmarks/
 **Requirements:** Java 21+ (the Gradle wrapper downloads Gradle automatically)
 
 ```bash
-git clone https://github.com/Sun-Hongyi/hopper-vectordb.git
-cd hopper-vectordb
+git clone https://github.com/Sun-Hongyi/Hopper.git
+cd Hopper
 ./gradlew test
 ```
 
