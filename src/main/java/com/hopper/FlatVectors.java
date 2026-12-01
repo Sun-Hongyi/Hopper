@@ -20,6 +20,14 @@ public class FlatVectors {
         //size will automatically start at 0
     }
 
+    //rebuild a store from raw data read off disk (used by HnswIndex.load); takes ownership of `data`, no copy
+    static FlatVectors fromRaw(int dimension, float[] data, int size) {
+        FlatVectors v = new FlatVectors(dimension, 1);
+        v.data = data.length >= dimension ? data : new float[dimension]; //never zero-length, so doubling still works
+        v.size = size;
+        return v;
+    }
+
     //add a vector
     public int add(float[] vector) {
         if (vector.length != dimension) {
