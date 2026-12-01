@@ -1,0 +1,38 @@
+package com.hopper.server;
+
+import java.util.List;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+//HTTP endpoints for creating and listing collections
+@RestController
+public class CollectionController {
+    private final CollectionManager manager;
+
+    //Spring passes in the shared CollectionManager
+    public CollectionController(CollectionManager manager) {
+        this.manager = manager;
+    }
+
+    //JSON body for creating a collection
+    public record CreateCollectionRequest(String name, int dimension) {}
+
+    //POST /collections {"name":"docs","dimension":3} -> 201 Created
+    @PostMapping("/collections")
+    @ResponseStatus(HttpStatus.CREATED)
+    public CollectionInfo create(@RequestBody CreateCollectionRequest request) {
+        Collection collection = manager.create(request.name(), request.dimension());
+        return CollectionInfo.of(collection);
+    }
+
+    //GET /collections -> list of all collections
+    @GetMapping("/collections")
+    public List<CollectionInfo> list() {
+        return manager.list().stream().map(CollectionInfo::of).toList();
+    }
+}
