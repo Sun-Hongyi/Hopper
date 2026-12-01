@@ -2,7 +2,7 @@
 
 ![Tests](https://github.com/Sun-Hongyi/Hopper/actions/workflows/test.yml/badge.svg)
 
-**A vector database built from scratch in Java**, using an HNSW index for fast approximate nearest-neighbour search.
+**A vector database built from scratch in Java**, using an HNSW index for fast approximate nearest-neighbour search, served over a REST API (Spring Boot) with crash-safe persistence.
 
 On **SIFT1M** (1M × 128-d vectors), Hopper reaches **97.5% recall@10 at 4,663 queries/sec**, **217× faster than exact brute-force search**, with **recall matching FAISS within 0.7 percentage points** at every setting and throughput **within ~2.3× of FAISS** (single-threaded, same machine, same parameters).
 
@@ -19,8 +19,8 @@ Everything is implemented from scratch: the distance function, the storage, the 
 | 1 | Foundation: distance, storage, brute-force search, dataset loader, recall | ✅ Done |
 | 2 | HNSW index: search-layer, insert, multi-layer search, heuristic neighbour selection | ✅ Done |
 | 3 | Benchmarks on SIFT1M, performance work, FAISS comparison | ✅ Done |
-| 4 | Persistence: save/load snapshots ✅ · write-ahead log (with the API) ⏳ | 🚧 Snapshots done |
-| 5 | REST API (Spring Boot), concurrency, metadata filtering | ⏳ Planned |
+| 4 | Persistence: crash-safe snapshots, validated loads | ✅ Done |
+| 5 | REST API (Spring Boot): named collections, add/search, error handling, concurrency, snapshots + write-ahead log | ✅ Done |
 | 6 | Full-stack demo (React), Docker, CD, AWS deployment (CI already runs on every push) | ⏳ Planned |
 
 ## Results: SIFT1M
@@ -87,6 +87,57 @@ After loading, recall at every `ef` was **identical to the last decimal** to the
 - **Exact continuation:** the seed is stored and the random level generator is replayed on load, so adding vectors after a load builds exactly the same graph as never having saved (covered by a test).
 - **Fast I/O:** vectors are written and read in 1 MB chunks rather than one number at a time.
 
+## REST API
+
+Run the server (port 8080):
+
+```bash
+./gradlew bootRun
+```
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| `GET` | `/health` | – | `{"status":"ok"}` |
+| `POST` | `/collections` | `{"name":"docs","dimension":3}` | `201` + collection info |
+| `GET` | `/collections` | – | all collections |
+| `GET` | `/collections/{name}` | – | `{"name":"docs","dimension":3,"size":4}` |
+| `POST` | `/collections/{name}/vectors` | `{"vectors":[[1,0,0],[0,1,0]]}` | `201` + `{"ids":[0,1]}` |
+| `POST` | `/collections/{name}/search` | `{"vector":[1,0.1,0],"k":2}` (`"ef"` optional) | `{"results":[{"id":0,"distance":0.01}, …]}` |
+
+Example:
+
+```bash
+curl -X POST localhost:8080/collections -H "Content-Type: application/json" \
+  -d '{"name":"docs","dimension":3}'
+
+curl -X POST localhost:8080/collections/docs/vectors -H "Content-Type: application/json" \
+  -d '{"vectors":[[1,0,0],[0,1,0],[0,0,1],[1,1,0]]}'
+
+curl -X POST localhost:8080/collections/docs/search -H "Content-Type: application/json" \
+  -d '{"vector":[1,0.1,0],"k":2}'
+# {"results":[{"id":0,"distance":0.010000001},{"id":3,"distance":0.80999994}]}
+```
+
+**Errors** return JSON `{"error": "..."}` with the right status code: `404` unknown collection, `409` name already taken, `400` bad input (wrong dimension, `k ≤ 0`, missing fields, unsafe name).
+
+**Design:**
+- **Engine stays a library.** `com.hopper` has no Spring dependency. All web code lives in `com.hopper.server`.
+- **Concurrency:** each collection is guarded by its own lock, so requests to one collection run one at a time while different collections run in parallel. The collection map is a `ConcurrentHashMap`.
+- **All-or-nothing batches:** every vector in a batch is checked before any is added, so a bad vector can't leave a batch half-inserted.
+- **Safe names:** collection names become filenames, so only `[A-Za-z0-9_-]` is allowed, which blocks path traversal (`../`).
+
+### Durability: snapshots + write-ahead log
+
+Each collection is stored as `<name>.hnsw` (snapshot) and `<name>.wal` (write-ahead log) in `data/collections/` (configurable with `hopper.data-dir`).
+
+- **Write-ahead:** every batch is appended to the log and `fsync`ed **before** it is added to the in-memory index, so a vector that was acknowledged is on disk.
+- **Recovery:** on startup, each collection loads its snapshot and replays the log on top. Because the RNG seed is stored, replaying builds exactly the same graph.
+- **Snapshots** are written on clean shutdown and after recovery; the log is then emptied.
+- **Torn writes:** a half-written entry at the end of the log (crash mid-write) is ignored; that request was never acknowledged.
+- **No duplicates:** each log entry stores the id its batch starts at, so entries already in the snapshot (crash between saving the snapshot and emptying the log) are skipped.
+
+Verified by adding a vector, killing the server with `kill -9`, and restarting: the vector was recovered.
+
 ## Engineering notes
 
 **Clustered data needs heuristic neighbour selection.** The first version linked each new vector to its `m` closest neighbours. It scored well on random data but underperformed on SIFT. SIFT is clustered, so a node's closest neighbours all sit in the same cluster, clusters become poorly connected, and searches get stuck in the wrong region. Implementing the paper's heuristic (Algorithm 4), which keeps a candidate only if it's closer to the new vector than to any neighbour already chosen, spreads links out and fixed recall (99.8% recall@10 on siftsmall at ef=100).
@@ -112,6 +163,12 @@ Recall was unchanged, and all tests still pass.
   - **SELECT-NEIGHBOURS**: the heuristic described above.
   - Links are stored in fixed-capacity `int[]` arrays per layer (`m` on upper layers, `2m` on layer 0). A seeded RNG makes graph builds reproducible.
   - **Persistence:** `save(path)` / `load(path)` with crash-safe writes and validated reads (see above).
+- **`server` package** (Spring Boot):
+  - **`CollectionController`**: the REST endpoints. **`HealthController`**: `GET /health`.
+  - **`CollectionManager`**: all collections by name; loads them on startup and snapshots them on shutdown.
+  - **`Collection`**: one named, thread-safe HNSW index with its snapshot file and write-ahead log.
+  - **`WriteAheadLog`**: append-only, `fsync`ed log of added vectors.
+  - **`ApiExceptionHandler`**: maps exceptions to `400` / `404` / `409` JSON errors.
 - **`Distance`**: squared Euclidean (L2) distance, including no-copy versions that read directly from the flat storage array.
 - **`FlatVectors`**: stores all vectors in **one contiguous `float[]`** (vector `id` starts at `id × dimension`). It grows by doubling. A primitive array avoids per-number object overhead and keeps data cache-friendly.
 - **`BruteForceIndex`**: exact k-nearest-neighbour search with a max-heap (O(n log k)). It is the correctness reference ("answer key") for HNSW, and the speed baseline.
@@ -123,18 +180,19 @@ Recall was unchanged, and all tests still pass.
 
 ## Testing
 
-53 JUnit 5 tests, including:
+60 JUnit 5 tests, including:
 
 - **Brute force vs official ground truth:** returns exactly the official top-10 neighbours for all 100 siftsmall queries.
 - **SEARCH-LAYER on hand-built graphs:** a chain graph traced by hand, and a fully connected graph where the result must equal brute force exactly.
 - **HNSW vs brute force on random data:** recall@10 ≥ 95%, and a larger `ef` must never give lower recall.
 - **HNSW on siftsmall:** recall@10 ≥ 95% at `ef = 100` (measured: 99.8%).
 - **Persistence:** save → load gives an identical graph and identical search results; adding after a load matches never having saved; truncated, foreign and corrupted files are rejected.
+- **REST API:** starts the real server on a random port with a temporary data folder, and checks create → add → search end to end, plus `404`, `409`, `400` (wrong dimension, `k = 0`, missing vector, unsafe name) and that a rejected batch adds nothing.
 - **Bug-injection check:** removing the reverse link in INSERT drops recall to 0% and fails 4 tests, which confirms the tests catch real graph bugs.
 
 ## Design decisions
 
-- **Java 21+**, no external runtime dependencies in the engine.
+- **Java 21+**, no external runtime dependencies in the engine; Spring Boot only in the server layer.
 - **`float` (32-bit)**: matches the dataset and typical embedding models, and uses half the memory of `double`.
 - **Squared L2 distance**: same ranking as L2, and cheaper to compute.
 - **Flat primitive storage**: one allocation, fewer objects for the garbage collector, sequential memory access.
@@ -153,8 +211,18 @@ src/main/java/com/hopper/
   VecsReader.java        .fvecs / .ivecs dataset reader
   Recall.java            recall@k evaluation
   SiftBenchmark.java     benchmark runner
+  server/
+    HopperServerApplication.java   Spring Boot entry point
+    CollectionController.java      REST endpoints
+    HealthController.java          GET /health
+    CollectionManager.java         collections by name, load on startup, save on shutdown
+    Collection.java                thread-safe named index + snapshot + write-ahead log
+    WriteAheadLog.java             append-only fsynced log
+    CollectionInfo.java            JSON summary of a collection
+    ApiExceptionHandler.java       exceptions → 400/404/409
 src/test/java/com/hopper/
   …                      JUnit 5 tests for every class
+  server/HopperApiTest.java        end-to-end REST API tests
 benchmarks/
   faiss_baseline.py      FAISS comparison script
   plot_results.py        draws the recall-vs-speed chart from results/
@@ -170,6 +238,7 @@ docs/
 git clone https://github.com/Sun-Hongyi/Hopper.git
 cd Hopper
 ./gradlew test
+./gradlew bootRun        # start the server on localhost:8080
 ```
 
 ### Datasets
@@ -219,8 +288,10 @@ python benchmarks/plot_results.py
 - [ ] SIMD distance with Java's Vector API; primitive heaps
 - [ ] Multi-threaded index construction
 - [x] Persistence: save/load snapshots (crash-safe writes, validated reads)
-- [ ] Write-ahead log for vectors added between snapshots
-- [ ] REST API, concurrency, metadata filtering
+- [x] REST API with named collections, error handling and per-collection locking
+- [x] Write-ahead log for crash recovery
+- [ ] Metadata (payloads) and filtered search
+- [ ] Read/write locks so searches on the same collection can run in parallel
 - [ ] Full-stack semantic-search demo, deployed on AWS
 
 ## References
