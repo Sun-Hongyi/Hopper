@@ -10,6 +10,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.hopper.SearchResult;
+
 //HTTP endpoints for creating and listing collections
 @RestController
 public class CollectionController {
@@ -55,5 +57,19 @@ public class CollectionController {
     public AddVectorsResponse addVectors(@PathVariable String name, @RequestBody AddVectorsRequest request) {
         int[] ids = manager.get(name).addAll(request.vectors());
         return new AddVectorsResponse(ids);
+    }
+
+    //JSON body for search: {"vector":[1,0,0],"k":2} ("ef" optional)
+    public record SearchRequest(float[] vector, int k, Integer ef) {}
+
+    //JSON response: {"results":[{"id":0,"distance":0.0}, ...]}
+    public record SearchResponse(List<SearchResult> results) {}
+
+    //POST /collections/docs/search -> the k nearest vectors
+    @PostMapping("/collections/{name}/search")
+    public SearchResponse search(@PathVariable String name, @RequestBody SearchRequest request) {
+        int ef = request.ef() != null ? request.ef() : Math.max(request.k(), 50);
+        List<SearchResult> results = manager.get(name).search(request.vector(), request.k(), ef);
+        return new SearchResponse(results);
     }
 }
