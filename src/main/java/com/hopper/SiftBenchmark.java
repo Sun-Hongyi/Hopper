@@ -15,6 +15,9 @@ import java.util.List;
 //
 // Reports: build time, memory, brute-force baseline, and for each ef: recall@10, queries/sec, p50/p99 latency.
 // Also writes the table to results/<dataset>-m<M>-efc<EFC>.csv
+//
+// The built index is saved to data/<dataset>-m<M>-efc<EFC>.hnsw. Later runs load it instead of
+// rebuilding (delete the file to force a rebuild).
 public final class SiftBenchmark {
 
     private static final int K = 10;
@@ -36,24 +39,44 @@ public final class SiftBenchmark {
         System.out.printf("%,d base vectors, %,d queries, dimension %d%n", base.length, queries.length, dim);
         System.out.printf("Settings: m = %d, efConstruction = %d, k = %d%n%n", m, efConstruction, K);
 
-        // ── build ──
-        long memBefore = usedMemory();
-        HnswIndex index = new HnswIndex(dim, m, efConstruction, 42, base.length);
-        long start = System.nanoTime();
-        for (int i = 0; i < base.length; i++) {
-            index.add(base[i]);
-            if ((i + 1) % 100_000 == 0) {
-                System.out.printf("  built %,d / %,d (%.0f s)%n", i + 1, base.length, (System.nanoTime() - start) / 1e9);
+        // ── build (or load a previously saved index) ──
+        Path indexFile = Path.of("data", name + "-m" + m + "-efc" + efConstruction + ".hnsw");
+        HnswIndex index;
+        if (Files.exists(indexFile)) {
+            long start = System.nanoTime();
+            index = HnswIndex.load(indexFile);
+            System.out.printf("Loaded saved index from %s in %.1f s (delete it to rebuild)%n%n",
+                    indexFile, (System.nanoTime() - start) / 1e9);
+        } else {
+            long memBefore = usedMemory();
+            HnswIndex built = new HnswIndex(dim, m, efConstruction, 42, base.length);
+            long start = System.nanoTime();
+            for (int i = 0; i < base.length; i++) {
+                built.add(base[i]);
+                if ((i + 1) % 100_000 == 0) {
+                    System.out.printf("  built %,d / %,d (%.0f s)%n", i + 1, base.length, (System.nanoTime() - start) / 1e9);
+                }
             }
+            double buildSeconds = (System.nanoTime() - start) / 1e9;
+            long indexBytes = usedMemory() - memBefore;
+            System.out.printf("Build: %.1f s (%,.0f vectors/s)%n", buildSeconds, base.length / buildSeconds);
+            System.out.printf("Index memory (vectors + graph): ~%,d MB%n", indexBytes / (1024 * 1024));
+
+            // save, then load it straight back and benchmark the LOADED copy (proves the file works)
+            start = System.nanoTime();
+            built.save(indexFile);
+            double saveSeconds = (System.nanoTime() - start) / 1e9;
+            built = null;
+            start = System.nanoTime();
+            index = HnswIndex.load(indexFile);
+            double loadSeconds = (System.nanoTime() - start) / 1e9;
+            System.out.printf("Saved to %s (%,d MB) in %.1f s; loaded back in %.1f s (%.0fx faster than rebuilding)%n%n",
+                    indexFile, Files.size(indexFile) / (1024 * 1024), saveSeconds, loadSeconds, buildSeconds / loadSeconds);
         }
-        double buildSeconds = (System.nanoTime() - start) / 1e9;
-        long indexBytes = usedMemory() - memBefore;
-        System.out.printf("Build: %.1f s (%,.0f vectors/s)%n", buildSeconds, base.length / buildSeconds);
-        System.out.printf("Index memory (vectors + graph): ~%,d MB%n%n", indexBytes / (1024 * 1024));
 
         // ── brute-force baseline (exact search, 100% recall) ──
         int bfCount = Math.min(BRUTE_FORCE_QUERIES, queries.length);
-        start = System.nanoTime();
+        long start = System.nanoTime();
         for (int q = 0; q < bfCount; q++) {
             bruteForceTopK(base, queries[q], K);
         }

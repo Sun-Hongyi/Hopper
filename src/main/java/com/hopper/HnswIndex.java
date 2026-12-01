@@ -1,5 +1,15 @@
 package com.hopper;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.FloatBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -13,6 +23,11 @@ public class HnswIndex {
     private final int efConstruction; //candidates tracked while inserting
     private final double levelMultiplier; //controls how quickly upper layers thin out: 1 / ln(m)
     private final Random random; //decides each new node's top layer
+    private final long seed; //kept so a loaded index can replay the RNG and continue exactly where it left off
+
+    //index file format: "HNSW" magic number + version, so we can reject wrong or future files
+    private static final int MAGIC = 0x484E5357;
+    private static final int FORMAT_VERSION = 1;
 
     private final List<Node> nodes = new ArrayList<>(); //nodes.get(id) = that vector's links
     private int entryPoint = -1; //id where every search starts (-1 = empty)
@@ -35,14 +50,20 @@ public class HnswIndex {
 
     //constructor with a seed and the expected number of vectors (avoids grow-and-copy when loading big datasets)
     public HnswIndex(int dimension, int m, int efConstruction, long seed, int initialCapacity) {
+        this(new FlatVectors(dimension, initialCapacity), m, efConstruction, seed);
+    }
+
+    //shared by the public constructors and by load(): takes ready-made storage
+    private HnswIndex(FlatVectors vectors, int m, int efConstruction, long seed) {
         if (m < 2 || efConstruction < 1) {
             throw new IllegalArgumentException("need m >= 2 and efConstruction >= 1");
         }
-        this.vectors = new FlatVectors(dimension, initialCapacity);
+        this.vectors = vectors;
         this.m = m;
         this.maxM0 = 2 * m;
         this.efConstruction = efConstruction;
         this.levelMultiplier = 1.0 / Math.log(m);
+        this.seed = seed;
         this.random = new Random(seed);
     }
 
@@ -132,6 +153,141 @@ public class HnswIndex {
 
     public int getDimension() {
         return vectors.getDimension();
+    }
+
+    // ── persistence ──────────────────────────────────────────────────
+
+    // Saves the whole index (settings, vectors, graph) to one binary file.
+    // Writes to a temporary file first and then renames it, so a crash mid-save
+    // never leaves a half-written index behind: you get the old file or the new one.
+    //
+    // Layout: magic, version, dimension, m, efConstruction, seed, size, entryPoint, maxLevel,
+    //         size * dimension floats, then per node: level, and per layer: linkCount + link ids
+    public void save(Path path) throws IOException {
+        Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
+        int dim = vectors.getDimension();
+        int size = vectors.getSize();
+        try (DataOutputStream out = new DataOutputStream(
+                new BufferedOutputStream(Files.newOutputStream(tmp), 1 << 20))) {
+            out.writeInt(MAGIC);
+            out.writeInt(FORMAT_VERSION);
+            out.writeInt(dim);
+            out.writeInt(m);
+            out.writeInt(efConstruction);
+            out.writeLong(seed);
+            out.writeInt(size);
+            out.writeInt(entryPoint);
+            out.writeInt(maxLevel);
+
+            writeFloats(out, vectors.rawData(), size * dim);
+
+            for (Node node : nodes) {
+                out.writeInt(node.level);
+                for (int layer = 0; layer <= node.level; layer++) {
+                    out.writeInt(node.linkCount[layer]);
+                    for (int i = 0; i < node.linkCount[layer]; i++) {
+                        out.writeInt(node.links[layer][i]);
+                    }
+                }
+            }
+        }
+        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    // Loads an index written by save(). Checks every field, so a corrupted or
+    // wrong file fails with a clear IOException instead of a broken graph.
+    // After loading, add() continues exactly as if the index had never been saved.
+    public static HnswIndex load(Path path) throws IOException {
+        try (DataInputStream in = new DataInputStream(
+                new BufferedInputStream(Files.newInputStream(path), 1 << 20))) {
+            if (in.readInt() != MAGIC) {
+                throw new IOException("not a Hopper index file: " + path);
+            }
+            int version = in.readInt();
+            if (version != FORMAT_VERSION) {
+                throw new IOException("unsupported index format version " + version + " in " + path);
+            }
+            int dim = in.readInt();
+            int m = in.readInt();
+            int efConstruction = in.readInt();
+            long seed = in.readLong();
+            int size = in.readInt();
+            int entryPoint = in.readInt();
+            int maxLevel = in.readInt();
+
+            check(dim > 0 && m >= 2 && efConstruction >= 1 && size >= 0, "bad header", path);
+            if (size == 0) {
+                check(entryPoint == -1 && maxLevel == -1, "empty index with an entry point", path);
+            } else {
+                check(entryPoint >= 0 && entryPoint < size && maxLevel >= 0, "bad entry point", path);
+            }
+
+            float[] data = readFloats(in, Math.multiplyExact(size, dim));
+            HnswIndex index = new HnswIndex(FlatVectors.fromRaw(dim, data, size), m, efConstruction, seed);
+
+            for (int id = 0; id < size; id++) {
+                int level = in.readInt();
+                check(level >= 0 && level <= maxLevel, "bad level for node " + id, path);
+                Node node = new Node(level, index.m, index.maxM0);
+                for (int layer = 0; layer <= level; layer++) {
+                    int count = in.readInt();
+                    check(count >= 0 && count <= node.links[layer].length, "bad link count for node " + id, path);
+                    for (int i = 0; i < count; i++) {
+                        int neighbour = in.readInt();
+                        check(neighbour >= 0 && neighbour < size, "bad link from node " + id, path);
+                        node.links[layer][i] = neighbour;
+                    }
+                    node.linkCount[layer] = count;
+                }
+                index.nodes.add(node);
+            }
+            if (size > 0) {
+                check(index.nodes.get(entryPoint).level == maxLevel, "entry point is not on the top layer", path);
+            }
+            check(in.read() == -1, "unexpected data at end of file", path);
+
+            index.entryPoint = entryPoint;
+            index.maxLevel = maxLevel;
+            //replay the random generator: every add() drew exactly one random level
+            for (int i = 0; i < size; i++) {
+                index.random.nextDouble();
+            }
+            return index;
+        }
+    }
+
+    private static void check(boolean ok, String problem, Path path) throws IOException {
+        if (!ok) {
+            throw new IOException("corrupt index file (" + problem + "): " + path);
+        }
+    }
+
+    //write floats in 1 MB chunks (much faster than one writeFloat call per number)
+    private static void writeFloats(DataOutputStream out, float[] data, int count) throws IOException {
+        ByteBuffer buffer = ByteBuffer.allocate(1 << 20);
+        FloatBuffer floats = buffer.asFloatBuffer();
+        for (int offset = 0; offset < count; ) {
+            int n = Math.min(count - offset, floats.capacity());
+            floats.clear();
+            floats.put(data, offset, n);
+            out.write(buffer.array(), 0, n * Float.BYTES);
+            offset += n;
+        }
+    }
+
+    //read floats back in 1 MB chunks
+    private static float[] readFloats(DataInputStream in, int count) throws IOException {
+        float[] data = new float[count];
+        byte[] bytes = new byte[1 << 20];
+        FloatBuffer floats = ByteBuffer.wrap(bytes).asFloatBuffer();
+        for (int offset = 0; offset < count; ) {
+            int n = Math.min(count - offset, bytes.length / Float.BYTES);
+            in.readFully(bytes, 0, n * Float.BYTES);
+            floats.clear();
+            floats.get(data, offset, n);
+            offset += n;
+        }
+        return data;
     }
 
     // ── internal helpers ─────────────────────────────────────────────

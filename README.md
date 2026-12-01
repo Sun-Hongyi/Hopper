@@ -19,7 +19,7 @@ Everything is implemented from scratch: the distance function, the storage, the 
 | 1 | Foundation: distance, storage, brute-force search, dataset loader, recall | ✅ Done |
 | 2 | HNSW index: search-layer, insert, multi-layer search, heuristic neighbour selection | ✅ Done |
 | 3 | Benchmarks on SIFT1M, performance work, FAISS comparison | ✅ Done |
-| 4 | Persistence: snapshots, write-ahead log, crash recovery | ⏳ Planned |
+| 4 | Persistence: save/load snapshots ✅ · write-ahead log (with the API) ⏳ | 🚧 Snapshots done |
 | 5 | REST API (Spring Boot), concurrency, metadata filtering | ⏳ Planned |
 | 6 | Full-stack demo (React), Docker, CD, AWS deployment (CI already runs on every push) | ⏳ Planned |
 
@@ -68,6 +68,25 @@ Single thread, one query at a time, JVM warmed up before timing. Recall is measu
 | 40 | 99.60% | 99.40% | 25,988 | 51,656 |
 | 120 | 100.00% | 100.00% | 11,683 | 23,181 |
 
+## Persistence
+
+`HnswIndex.save(path)` writes the whole index (settings, vectors, graph links) to one binary file, and `HnswIndex.load(path)` reads it back.
+
+| SIFT1M (1M × 128-d) | |
+|---|---|
+| Index file size | 580 MB |
+| Save | 0.3 s |
+| Load | 0.5–0.9 s (0.9 s on a separate run) |
+| Rebuild from scratch | 445 s |
+| **Load vs rebuild** | **~500× faster** (using the slower 0.9 s load) |
+
+After loading, recall at every `ef` was **identical to the last decimal** to the freshly built index.
+
+- **Crash-safe saves:** the index is written to a temporary file and then atomically renamed, so a crash mid-save leaves either the old file or the new one, never a half-written file.
+- **Validated loads:** a magic number, format version, and range checks on every level and link mean a wrong, truncated or corrupted file fails with a clear error instead of producing a broken graph.
+- **Exact continuation:** the seed is stored and the random level generator is replayed on load, so adding vectors after a load builds exactly the same graph as never having saved (covered by a test).
+- **Fast I/O:** vectors are written and read in 1 MB chunks rather than one number at a time.
+
 ## Engineering notes
 
 **Clustered data needs heuristic neighbour selection.** The first version linked each new vector to its `m` closest neighbours. It scored well on random data but underperformed on SIFT. SIFT is clustered, so a node's closest neighbours all sit in the same cluster, clusters become poorly connected, and searches get stuck in the wrong region. Implementing the paper's heuristic (Algorithm 4), which keeps a candidate only if it's closer to the new vector than to any neighbour already chosen, spreads links out and fixed recall (99.8% recall@10 on siftsmall at ef=100).
@@ -92,6 +111,7 @@ Recall was unchanged, and all tests still pass.
   - **INSERT**: assigns each vector a random top layer (exponentially fewer nodes per layer), finds its neighbours on each layer it lives on, and links them in both directions. A neighbour that goes over its link limit is pruned back.
   - **SELECT-NEIGHBOURS**: the heuristic described above.
   - Links are stored in fixed-capacity `int[]` arrays per layer (`m` on upper layers, `2m` on layer 0). A seeded RNG makes graph builds reproducible.
+  - **Persistence:** `save(path)` / `load(path)` with crash-safe writes and validated reads (see above).
 - **`Distance`**: squared Euclidean (L2) distance, including no-copy versions that read directly from the flat storage array.
 - **`FlatVectors`**: stores all vectors in **one contiguous `float[]`** (vector `id` starts at `id × dimension`). It grows by doubling. A primitive array avoids per-number object overhead and keeps data cache-friendly.
 - **`BruteForceIndex`**: exact k-nearest-neighbour search with a max-heap (O(n log k)). It is the correctness reference ("answer key") for HNSW, and the speed baseline.
@@ -103,12 +123,13 @@ Recall was unchanged, and all tests still pass.
 
 ## Testing
 
-46 JUnit 5 tests, including:
+53 JUnit 5 tests, including:
 
 - **Brute force vs official ground truth:** returns exactly the official top-10 neighbours for all 100 siftsmall queries.
 - **SEARCH-LAYER on hand-built graphs:** a chain graph traced by hand, and a fully connected graph where the result must equal brute force exactly.
 - **HNSW vs brute force on random data:** recall@10 ≥ 95%, and a larger `ef` must never give lower recall.
 - **HNSW on siftsmall:** recall@10 ≥ 95% at `ef = 100` (measured: 99.8%).
+- **Persistence:** save → load gives an identical graph and identical search results; adding after a load matches never having saved; truncated, foreign and corrupted files are rejected.
 - **Bug-injection check:** removing the reverse link in INSERT drops recall to 0% and fails 4 tests, which confirms the tests catch real graph bugs.
 
 ## Design decisions
@@ -169,7 +190,7 @@ SIFT comes from the [Texmex corpus](http://corpus-texmex.irisa.fr/).
 
 ```bash
 ./gradlew benchmark -Pdataset=data/siftsmall          # seconds
-./gradlew benchmark -Pdataset=data/sift               # ~8 minutes (most of it building the index)
+./gradlew benchmark -Pdataset=data/sift               # first run ~8 min (builds and saves the index); later runs load it in seconds
 ./gradlew benchmark -Pdataset=data/sift -Pm=32 -PefConstruction=400   # other settings
 ```
 
@@ -181,7 +202,7 @@ pip install faiss-cpu numpy
 python benchmarks/faiss_baseline.py data/sift
 ```
 
-Results are printed as tables and saved as CSV files in `results/`. To redraw the chart from them:
+The built index is saved to `data/<dataset>-m16-efc200.hnsw` and reused on later runs (delete it to force a rebuild). Results are printed as tables and saved as CSV files in `results/`. To redraw the chart from them:
 
 ```bash
 pip install matplotlib
@@ -197,7 +218,8 @@ python benchmarks/plot_results.py
 - [x] Performance: no-copy distance reads, primitive visited set
 - [ ] SIMD distance with Java's Vector API; primitive heaps
 - [ ] Multi-threaded index construction
-- [ ] Persistence and crash recovery
+- [x] Persistence: save/load snapshots (crash-safe writes, validated reads)
+- [ ] Write-ahead log for vectors added between snapshots
 - [ ] REST API, concurrency, metadata filtering
 - [ ] Full-stack semantic-search demo, deployed on AWS
 
