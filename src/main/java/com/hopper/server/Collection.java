@@ -1,5 +1,7 @@
 package com.hopper.server;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 
 import com.hopper.HnswIndex;
@@ -11,8 +13,23 @@ public class Collection {
     private final HnswIndex index;
 
     public Collection(String name, int dimension) {
+        this(name, new HnswIndex(dimension, 16, 200));
+    }
+
+    //used by load(): wraps an index that already exists
+    private Collection(String name, HnswIndex index) {
         this.name = name;
-        this.index = new HnswIndex(dimension, 16, 200);
+        this.index = index;
+    }
+
+    //reads a collection from a snapshot file
+    public static Collection load(String name, Path file) throws IOException {
+        return new Collection(name, HnswIndex.load(file));
+    }
+
+    //writes a snapshot; synchronized so nobody adds mid-save
+    public synchronized void save(Path file) throws IOException {
+        index.save(file);
     }
 
     //adds a vector, returns its id
