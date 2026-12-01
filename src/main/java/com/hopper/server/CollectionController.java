@@ -4,6 +4,7 @@ import java.util.List;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -34,5 +35,25 @@ public class CollectionController {
     @GetMapping("/collections")
     public List<CollectionInfo> list() {
         return manager.list().stream().map(CollectionInfo::of).toList();
+    }
+
+    //JSON body for adding vectors: {"vectors":[[1,2,3],[4,5,6]]}
+    public record AddVectorsRequest(List<float[]> vectors) {}
+
+    //JSON response: {"ids":[0,1]}
+    public record AddVectorsResponse(int[] ids) {}
+
+    //GET /collections/docs -> info about one collection
+    @GetMapping("/collections/{name}")
+    public CollectionInfo get(@PathVariable String name) {
+        return CollectionInfo.of(manager.get(name));
+    }
+
+    //POST /collections/docs/vectors -> adds vectors, returns their ids
+    @PostMapping("/collections/{name}/vectors")
+    @ResponseStatus(HttpStatus.CREATED)
+    public AddVectorsResponse addVectors(@PathVariable String name, @RequestBody AddVectorsRequest request) {
+        int[] ids = manager.get(name).addAll(request.vectors());
+        return new AddVectorsResponse(ids);
     }
 }
