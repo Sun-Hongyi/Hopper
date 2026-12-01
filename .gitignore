@@ -13,3 +13,4 @@ data/
 # Python virtual environment (for the FAISS script)
 .venv/
 *.pdf
+target/
