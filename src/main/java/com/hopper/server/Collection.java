@@ -20,6 +20,21 @@ public class Collection {
         return index.add(vector);
     }
 
+    //adds a batch of vectors; checks all first so it's all-or-nothing
+    public synchronized int[] addAll(List<float[]> vectors) {
+        for (float[] vector : vectors) {
+            if (vector.length != index.getDimension()) {
+                throw new IllegalArgumentException(
+                    "expected dimension " + index.getDimension() + " but got " + vector.length);
+            }
+        }
+        int[] ids = new int[vectors.size()];
+        for (int i = 0; i < vectors.size(); i++) {
+            ids[i] = index.add(vectors.get(i));
+        }
+        return ids;
+    }
+
     //k nearest neighbours of query
     public synchronized List<SearchResult> search(float[] query, int k, int ef) {
         return index.search(query, k, ef);
