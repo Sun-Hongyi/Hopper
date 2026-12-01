@@ -1,6 +1,7 @@
 package com.hopper.server;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,7 +35,7 @@ public class CollectionManager {
         this.dataDir = Path.of(dataDir);
     }
 
-    //on startup: load every saved collection
+    //on startup: open every saved collection (snapshot + log replay)
     @PostConstruct
     public void loadAll() throws IOException {
         Files.createDirectories(dataDir);
@@ -42,36 +43,40 @@ public class CollectionManager {
             for (Path file : files) {
                 String fileName = file.getFileName().toString();
                 String name = fileName.substring(0, fileName.length() - EXTENSION.length());
-                collections.put(name, Collection.load(name, file));
+                collections.put(name, Collection.open(name, dataDir));
             }
         }
         log.info("Loaded {} collection(s) from {}", collections.size(), dataDir.toAbsolutePath());
     }
 
-    //on shutdown: save every collection
+    //on shutdown: snapshot every collection and close its log
     @PreDestroy
     public void saveAll() throws IOException {
-        Files.createDirectories(dataDir);
         for (Collection collection : collections.values()) {
-            collection.save(fileFor(collection.getName()));
+            collection.save();
+            collection.close();
         }
         log.info("Saved {} collection(s) to {}", collections.size(), dataDir.toAbsolutePath());
     }
 
-    //creates a new collection; checks the input, fails if the name is taken
-    public Collection create(String name, int dimension) {
+    //creates a new collection; synchronized so two creates can't race on the same files
+    public synchronized Collection create(String name, int dimension) {
         if (name == null || !VALID_NAME.matcher(name).matches()) {
             throw new IllegalArgumentException("name must be 1-64 letters, digits, _ or -");
         }
         if (dimension <= 0) {
             throw new IllegalArgumentException("dimension must be positive: " + dimension);
         }
-        Collection collection = new Collection(name, dimension);
-        Collection existing = collections.putIfAbsent(name, collection);
-        if (existing != null) {
+        if (collections.containsKey(name)) {
             throw new IllegalStateException("collection already exists: " + name);
         }
-        return collection;
+        try {
+            Collection collection = Collection.create(name, dimension, dataDir);
+            collections.put(name, collection);
+            return collection;
+        } catch (IOException e) {
+            throw new UncheckedIOException("could not create collection files", e);
+        }
     }
 
     //finds a collection, fails if it doesn't exist
@@ -86,9 +91,5 @@ public class CollectionManager {
     //all collections
     public List<Collection> list() {
         return List.copyOf(collections.values());
-    }
-
-    private Path fileFor(String name) {
-        return dataDir.resolve(name + EXTENSION);
     }
 }
