@@ -12,12 +12,18 @@ import org.springframework.stereotype.Service;
 public class CollectionManager {
     private final Map<String, Collection> collections = new ConcurrentHashMap<>();
 
-    //creates a new collection, fails if the name is taken
+    //creates a new collection; checks the input, fails if the name is taken
     public Collection create(String name, int dimension) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("name is required");
+        }
+        if (dimension <= 0) {
+            throw new IllegalArgumentException("dimension must be positive: " + dimension);
+        }
         Collection collection = new Collection(name, dimension);
         Collection existing = collections.putIfAbsent(name, collection);
         if (existing != null) {
-            throw new IllegalArgumentException("collection already exists: " + name);
+            throw new IllegalStateException("collection already exists: " + name);
         }
         return collection;
     }
