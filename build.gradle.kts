@@ -1,5 +1,7 @@
 plugins {
     java
+    id("org.springframework.boot") version "4.1.1"           // NEW: bootRun / bootJar tasks
+    id("io.spring.dependency-management") version "1.1.7"   // NEW: picks compatible Spring library versions
 }
 
 group = "com.hopper"
@@ -10,8 +12,11 @@ repositories {
 }
 
 dependencies {
-    testImplementation(platform("org.junit:junit-bom:5.11.3"))
-    testImplementation("org.junit.jupiter:junit-jupiter")
+    // NEW: web server (Tomcat), JSON, REST controllers
+    implementation("org.springframework.boot:spring-boot-starter-webmvc")
+
+    // CHANGED: Spring's test starter already includes JUnit, so the separate JUnit lines are gone
+    testImplementation("org.springframework.boot:spring-boot-starter-test")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
@@ -36,4 +41,10 @@ tasks.register<JavaExec>("benchmark") {
         project.findProperty("m")?.toString() ?: "16",
         project.findProperty("efConstruction")?.toString() ?: "200"
     )
+}
+
+// NEW: the project has two programs with a main method (the server and SiftBenchmark),
+// so tell Spring Boot which one is the server
+springBoot {
+    mainClass.set("com.hopper.server.HopperServerApplication")
 }
