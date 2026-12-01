@@ -22,10 +22,13 @@ public class Collection {
 
     //adds a batch of vectors; checks all first so it's all-or-nothing
     public synchronized int[] addAll(List<float[]> vectors) {
+        if (vectors == null || vectors.isEmpty()) {
+            throw new IllegalArgumentException("vectors is required");
+        }
         for (float[] vector : vectors) {
-            if (vector.length != index.getDimension()) {
+            if (vector == null || vector.length != index.getDimension()) {
                 throw new IllegalArgumentException(
-                    "expected dimension " + index.getDimension() + " but got " + vector.length);
+                    "expected dimension " + index.getDimension() + " for every vector");
             }
         }
         int[] ids = new int[vectors.size()];
@@ -37,6 +40,9 @@ public class Collection {
 
     //k nearest neighbours of query
     public synchronized List<SearchResult> search(float[] query, int k, int ef) {
+        if (query == null) {
+            throw new IllegalArgumentException("vector is required");
+        }
         return index.search(query, k, ef);
     }
 
