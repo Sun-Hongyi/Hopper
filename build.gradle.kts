@@ -64,3 +64,8 @@ tasks.register<JavaExec>("loadDemo") {
 springBoot {
     mainClass.set("com.hopper.server.HopperServerApplication")
 }
+
+// one predictable jar name, so the Dockerfile can find it
+tasks.bootJar {
+    archiveFileName.set("hopper.jar")
+}
