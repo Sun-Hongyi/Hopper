@@ -1,0 +1,9 @@
+.git
+.gradle
+.venv
+build
+data
+models
+results
+frontend/node_modules
+frontend/dist
