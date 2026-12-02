@@ -10,8 +10,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.hopper.SearchResult;
-
 //HTTP endpoints for creating and listing collections
 @RestController
 public class CollectionController {
@@ -39,8 +37,8 @@ public class CollectionController {
         return manager.list().stream().map(CollectionInfo::of).toList();
     }
 
-    //JSON body for adding vectors: {"vectors":[[1,2,3],[4,5,6]]}
-    public record AddVectorsRequest(List<float[]> vectors) {}
+    //JSON body for adding vectors: {"vectors":[[1,2,3],[4,5,6]], "texts":["a","b"]} ("texts" optional)
+    public record AddVectorsRequest(List<float[]> vectors, List<String> texts) {}
 
     //JSON response: {"ids":[0,1]}
     public record AddVectorsResponse(int[] ids) {}
@@ -51,25 +49,25 @@ public class CollectionController {
         return CollectionInfo.of(manager.get(name));
     }
 
-    //POST /collections/docs/vectors -> adds vectors, returns their ids
+    //POST /collections/docs/vectors -> adds vectors (and optional texts), returns their ids
     @PostMapping("/collections/{name}/vectors")
     @ResponseStatus(HttpStatus.CREATED)
     public AddVectorsResponse addVectors(@PathVariable String name, @RequestBody AddVectorsRequest request) {
-        int[] ids = manager.get(name).addAll(request.vectors());
+        int[] ids = manager.get(name).addAll(request.vectors(), request.texts());
         return new AddVectorsResponse(ids);
     }
 
     //JSON body for search: {"vector":[1,0,0],"k":2} ("ef" optional)
     public record SearchRequest(float[] vector, int k, Integer ef) {}
 
-    //JSON response: {"results":[{"id":0,"distance":0.0}, ...]}
-    public record SearchResponse(List<SearchResult> results) {}
+    //JSON response: {"results":[{"id":0,"distance":0.0,"text":"..."}, ...]}
+    public record SearchResponse(List<Hit> results) {}
 
-    //POST /collections/docs/search -> the k nearest vectors
+    //POST /collections/docs/search -> the k nearest vectors, with their texts
     @PostMapping("/collections/{name}/search")
     public SearchResponse search(@PathVariable String name, @RequestBody SearchRequest request) {
         int ef = request.ef() != null ? request.ef() : Math.max(request.k(), 50);
-        List<SearchResult> results = manager.get(name).search(request.vector(), request.k(), ef);
+        List<Hit> results = manager.get(name).search(request.vector(), request.k(), ef);
         return new SearchResponse(results);
     }
 }

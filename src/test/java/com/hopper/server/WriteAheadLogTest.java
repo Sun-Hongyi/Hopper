@@ -12,8 +12,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.hopper.SearchResult;
-
 //simulates crashes by reopening a collection without calling save() or close()
 class WriteAheadLogTest {
     @TempDir
@@ -36,7 +34,7 @@ class WriteAheadLogTest {
         neverCrashed.addAll(vectors.subList(0, 120));
         neverCrashed.addAll(vectors.subList(120, 200));
         for (float[] query : randomVectors(20, 8, 2)) {
-            List<SearchResult> expected = neverCrashed.search(query, 10, 50);
+            List<Hit> expected = neverCrashed.search(query, 10, 50);
             assertEquals(expected, recovered.search(query, 10, 50));
         }
     }
@@ -77,6 +75,43 @@ class WriteAheadLogTest {
 
         Collection recovered = Collection.open("docs", dir);
         assertEquals(1, recovered.getSize());
+    }
+
+    @Test
+    void textsComeBackAfterACrash() throws Exception {
+        Collection crashed = Collection.create("docs", 3, dir);
+        crashed.addAll(List.of(new float[] {1, 0, 0}, new float[] {0, 1, 0}), List.of("bread recipe", "café ☕"));
+        crashed.addAll(List.of(new float[] {0, 0, 1})); //no text
+
+        Collection recovered = Collection.open("docs", dir);
+        List<Hit> hits = recovered.search(new float[] {0, 1, 0}, 3, 50);
+        assertEquals(new Hit(1, 0f, "café ☕"), hits.get(0));
+        assertEquals(3, recovered.getSize());
+        assertEquals(null, recovered.search(new float[] {0, 0, 1}, 1, 50).get(0).text());
+    }
+
+    @Test
+    void textsCatchUpIfTheCrashHitBetweenTheTwoSnapshots() throws Exception {
+        Collection crashed = Collection.create("docs", 3, dir);
+        byte[] textsBefore = Files.readAllBytes(dir.resolve("docs.text"));
+        crashed.addAll(List.of(new float[] {1, 0, 0}, new float[] {0, 1, 0}), List.of("first", "second"));
+        byte[] logBefore = Files.readAllBytes(dir.resolve("docs.wal"));
+        crashed.save();
+        //crash after the index snapshot but before the text snapshot and the log clear
+        Files.write(dir.resolve("docs.text"), textsBefore);
+        Files.write(dir.resolve("docs.wal"), logBefore);
+
+        Collection recovered = Collection.open("docs", dir);
+        assertEquals(2, recovered.getSize());
+        assertEquals("second", recovered.search(new float[] {0, 1, 0}, 1, 50).get(0).text());
+    }
+
+    @Test
+    void rejectsWrongNumberOfTexts() throws Exception {
+        Collection collection = Collection.create("docs", 3, dir);
+        assertThrows(IllegalArgumentException.class,
+            () -> collection.addAll(List.of(new float[] {1, 0, 0}), List.of("a", "b")));
+        assertEquals(0, collection.getSize());
     }
 
     private static List<float[]> randomVectors(int count, int dimension, long seed) {
