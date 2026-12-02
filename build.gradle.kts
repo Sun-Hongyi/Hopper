@@ -1,7 +1,7 @@
 plugins {
     java
-    id("org.springframework.boot") version "4.1.1"           // NEW: bootRun / bootJar tasks
-    id("io.spring.dependency-management") version "1.1.7"   // NEW: picks compatible Spring library versions
+    id("org.springframework.boot") version "4.1.1"           // bootRun / bootJar tasks
+    id("io.spring.dependency-management") version "1.1.7"   // picks compatible Spring library versions
 }
 
 group = "com.hopper"
@@ -12,16 +12,16 @@ repositories {
 }
 
 dependencies {
-    // NEW: web server (Tomcat), JSON, REST controllers
+    // web server (Tomcat), JSON, REST controllers
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
 
-    // CHANGED: Spring's test starter already includes JUnit, so the separate JUnit lines are gone
-    testImplementation("org.springframework.boot:spring-boot-starter-test")
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
-
-    // NEW: for embeddings model
+    // text embeddings: runs the all-MiniLM-L6-v2 model locally
     implementation("com.microsoft.onnxruntime:onnxruntime:1.23.0")
     implementation("ai.djl.huggingface:tokenizers:0.36.0")
+
+    // Spring's test starter includes JUnit
+    testImplementation("org.springframework.boot:spring-boot-starter-test")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 tasks.withType<JavaCompile> {
@@ -47,7 +47,19 @@ tasks.register<JavaExec>("benchmark") {
     )
 }
 
-// NEW: the project has two programs with a main method (the server and SiftBenchmark),
+// ./gradlew loadDemo   (start the server first)
+tasks.register<JavaExec>("loadDemo") {
+    group = "application"
+    description = "Loads the AG News demo dataset into a running Hopper server"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.hopper.demo.LoadNews")
+    args(
+        project.findProperty("file")?.toString() ?: "data/ag_news_test.csv",
+        project.findProperty("url")?.toString() ?: "http://localhost:8080"
+    )
+}
+
+// the project has several programs with a main method (the server, SiftBenchmark, LoadNews),
 // so tell Spring Boot which one is the server
 springBoot {
     mainClass.set("com.hopper.server.HopperServerApplication")
