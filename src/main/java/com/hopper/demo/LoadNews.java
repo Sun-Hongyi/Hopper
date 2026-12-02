@@ -16,6 +16,9 @@ public class LoadNews {
     private static final String COLLECTION = "news";
     private static final int BATCH_SIZE = 64;
 
+    //on a protected server, export HOPPER_WRITE_TOKEN before running loadDemo
+    private static final String TOKEN = System.getenv("HOPPER_WRITE_TOKEN");
+
     public static void main(String[] args) throws Exception {
         Path file = Path.of(args.length > 0 ? args[0] : "data/ag_news_test.csv");
         String server = args.length > 1 ? args[1] : "http://localhost:8080";
@@ -126,11 +129,13 @@ public class LoadNews {
     }
 
     private static HttpResponse<String> post(HttpClient http, String url, String json) throws Exception {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url))
             .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(json))
-            .build();
-        return http.send(request, HttpResponse.BodyHandlers.ofString());
+            .POST(HttpRequest.BodyPublishers.ofString(json));
+        if (TOKEN != null && !TOKEN.isEmpty()) {
+            request.header("X-Api-Key", TOKEN);
+        }
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static void expect(HttpResponse<String> response, int status) {
