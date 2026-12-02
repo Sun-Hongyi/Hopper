@@ -1,0 +1,163 @@
+.page {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 48px 20px 80px;
+}
+
+.header h1 {
+  margin: 0;
+  font-size: 2.6rem;
+  letter-spacing: -0.03em;
+}
+
+.header p {
+  margin: 6px 0 28px;
+  color: #5b6472;
+}
+
+.search {
+  display: flex;
+  gap: 8px;
+}
+
+.search input {
+  flex: 1;
+  padding: 14px 16px;
+  font-size: 1.05rem;
+  border: 1px solid #cfd5dd;
+  border-radius: 10px;
+  outline: none;
+}
+
+.search input:focus {
+  border-color: #2f6fed;
+  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.15);
+}
+
+.search button {
+  padding: 0 22px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: white;
+  background: #2f6fed;
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.search button:disabled {
+  background: #9db6ea;
+  cursor: default;
+}
+
+.examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 0.9rem;
+  color: #5b6472;
+}
+
+.examples button {
+  padding: 4px 10px;
+  font-size: 0.85rem;
+  color: #2f3a4a;
+  background: #eef1f5;
+  border: 1px solid #dde2e9;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.examples button:hover {
+  background: #e2e8f0;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  margin: 24px 0 8px;
+  padding: 14px 16px;
+  font-size: 0.9rem;
+  background: #f7f8fa;
+  border-radius: 10px;
+}
+
+.controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-weight: 600;
+  color: #2f3a4a;
+}
+
+.controls select {
+  padding: 6px 8px;
+  font-size: 0.9rem;
+  border: 1px solid #cfd5dd;
+  border-radius: 6px;
+}
+
+.controls .ef {
+  flex: 1;
+  min-width: 220px;
+}
+
+.controls small {
+  font-weight: 400;
+  color: #7a8391;
+}
+
+.status {
+  margin: 16px 0 8px;
+  font-size: 0.9rem;
+  color: #5b6472;
+}
+
+.error {
+  margin: 16px 0;
+  padding: 12px 14px;
+  color: #9b1c1c;
+  background: #fdecec;
+  border-radius: 8px;
+}
+
+.results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.results li {
+  padding: 16px 0;
+  border-bottom: 1px solid #e6e9ee;
+}
+
+.results p {
+  margin: 8px 0 0;
+  line-height: 1.5;
+}
+
+.score {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #2f6fed;
+}
+
+.bar {
+  width: 120px;
+  height: 6px;
+  background: #e6e9ee;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.bar div {
+  height: 100%;
+  background: #2f6fed;
+}
