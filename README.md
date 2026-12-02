@@ -8,7 +8,7 @@
 
 On **SIFT1M** (1M × 128-d vectors), Hopper reaches **97.5% recall@10 at 4,663 queries/sec**, **217× faster than exact brute-force search**, with **recall matching FAISS within 0.7 percentage points** at every setting and throughput **within ~2.3× of FAISS** (single-threaded, same machine, same parameters).
 
-![Hopper semantic search demo](docs/demo.png)
+![Hopper semantic search demo](docs/Screenshot%202026-12-02%20at%203.19.04 pm.png)
 
 ## What is this?
 
