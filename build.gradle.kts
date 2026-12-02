@@ -18,6 +18,10 @@ dependencies {
     // CHANGED: Spring's test starter already includes JUnit, so the separate JUnit lines are gone
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+
+    // NEW: for embeddings model
+    implementation("com.microsoft.onnxruntime:onnxruntime:1.23.0")
+    implementation("ai.djl.huggingface:tokenizers:0.36.0")
 }
 
 tasks.withType<JavaCompile> {
