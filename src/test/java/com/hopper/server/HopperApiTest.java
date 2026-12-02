@@ -10,6 +10,7 @@ import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -88,6 +89,29 @@ class HopperApiTest {
     void unsafeNameIs400() throws Exception {
         assertEquals(400, post("/collections", "{\"name\":\"../hack\",\"dimension\":3}").statusCode());
         assertEquals(400, post("/collections", "{\"name\":\"ok_name\",\"dimension\":0}").statusCode());
+    }
+
+    @Test
+    void textNeedsA384DimensionCollection() throws Exception {
+        post("/collections", "{\"name\":\"small_text\",\"dimension\":3}");
+        assertEquals(400, post("/collections/small_text/documents", "{\"texts\":[\"hello\"]}").statusCode());
+    }
+
+    @Test
+    void addsTextAndFindsItByMeaning() throws Exception {
+        assumeTrue(Files.exists(Path.of("models/all-MiniLM-L6-v2/model.onnx")), "model not downloaded");
+        post("/collections", "{\"name\":\"text_test\",\"dimension\":384}");
+
+        HttpResponse<String> added = post("/collections/text_test/documents",
+            "{\"texts\":[\"How to bake sourdough bread at home\","
+                + "\"The stock market fell sharply today\","
+                + "\"Tips for training a new puppy\"]}");
+        assertEquals(201, added.statusCode());
+
+        //no shared words with the bread text, only shared meaning
+        HttpResponse<String> found = post("/collections/text_test/query", "{\"text\":\"homemade loaf recipe\",\"k\":1}");
+        assertEquals(200, found.statusCode());
+        assertTrue(found.body().contains("sourdough"), found.body());
     }
 
     // ── helpers: curl, but in Java ──────────────────────────────────
