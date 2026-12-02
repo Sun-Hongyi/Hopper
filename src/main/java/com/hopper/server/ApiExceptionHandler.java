@@ -32,4 +32,11 @@ public class ApiExceptionHandler {
     public Map<String, String> badRequest(IllegalArgumentException e) {
         return Map.of("error", e.getMessage());
     }
+
+    //embedding model missing -> 503
+    @ExceptionHandler(EmbeddingService.ModelUnavailableException.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public Map<String, String> modelUnavailable(EmbeddingService.ModelUnavailableException e) {
+        return Map.of("error", e.getMessage());
+    }
 }
