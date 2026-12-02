@@ -2,15 +2,51 @@
 
 ![Tests](https://github.com/Sun-Hongyi/Hopper/actions/workflows/test.yml/badge.svg)
 
-**A vector database built from scratch in Java**, using an HNSW index for fast approximate nearest-neighbour search, served over a REST API (Spring Boot) with crash-safe persistence.
+**A vector database built from scratch in Java**, using an HNSW index for fast approximate nearest-neighbour search, served over a REST API (Spring Boot) with crash-safe persistence, and a semantic-search demo deployed on AWS.
+
+**Live demo: [http://52.62.9.125](http://52.62.9.125)** — search 7,600 news articles by meaning. (Hosted on AWS free-tier credits, so it may be offline; see the screenshot below.)
 
 On **SIFT1M** (1M × 128-d vectors), Hopper reaches **97.5% recall@10 at 4,663 queries/sec**, **217× faster than exact brute-force search**, with **recall matching FAISS within 0.7 percentage points** at every setting and throughput **within ~2.3× of FAISS** (single-threaded, same machine, same parameters).
+
+![Hopper semantic search demo](docs/demo.png)
 
 ## What is this?
 
 Hopper stores vectors (lists of numbers, e.g. from an embedding model) and finds the ones closest to a query vector. The goal is fast, accurate similarity search, the core of semantic search, recommendations and RAG systems.
 
 Everything is implemented from scratch: the distance function, the storage, the search algorithms and the dataset loader. No vector-search libraries are used inside the engine. FAISS is used **only** as an external benchmark for comparison.
+
+## Semantic search demo
+
+Type a question in plain English and Hopper returns the stored texts closest in **meaning**, even when they share no words with the query:
+
+| Query | Top result |
+|---|---|
+| "dog behaviour advice" | "Tips for training a new puppy" |
+| "oil prices going up" | "After Steep Drop, Price of Oil Rises…", "Oil prices surge to a new high…" |
+| "rocket launch into space" | "Russian rocket carrying Russian-U.S. crew blasts off for space station…" |
+
+**How it works:**
+
+```
+text ──► all-MiniLM-L6-v2 (ONNX Runtime, in Java) ──► 384 numbers ──► Hopper's HNSW index ──► nearest texts
+```
+
+- **Embeddings run locally inside the Java server** with ONNX Runtime and a Hugging Face tokenizer: no Python, no external API, no API key. Text is tokenized, run through the model, mean-pooled into one vector and normalised to length 1.
+- **No engine changes were needed for text.** For unit-length vectors, squared L2 distance = 2 − 2·cosine similarity, so the existing L2-based HNSW index ranks results exactly as cosine similarity would.
+- **Demo data:** the AG News test set, 7,600 news articles (world, sports, business, sci/tech), loaded through the public API (`./gradlew loadDemo`) so the demo data takes the same path as real users: embed → write-ahead log → index → snapshot.
+
+```mermaid
+flowchart LR
+    U[Browser: React UI] -->|HTTP| G
+    subgraph AWS[AWS EC2 t3.micro · Docker container]
+        G[WriteGuard: API key for writes] --> C[REST controllers]
+        C --> E[EmbeddingService: MiniLM via ONNX Runtime]
+        C --> M[CollectionManager]
+        M --> K[Collection: HNSW index + texts]
+        K --> V[(Docker volume: snapshots + write-ahead log)]
+    end
+```
 
 ## Status
 
@@ -21,7 +57,7 @@ Everything is implemented from scratch: the distance function, the storage, the 
 | 3 | Benchmarks on SIFT1M, performance work, FAISS comparison | ✅ Done |
 | 4 | Persistence: crash-safe snapshots, validated loads | ✅ Done |
 | 5 | REST API (Spring Boot): named collections, add/search, error handling, concurrency, snapshots + write-ahead log | ✅ Done |
-| 6 | Full-stack demo (React), Docker, CD, AWS deployment (CI already runs on every push) | ⏳ Planned |
+| 6 | Semantic search: local text embeddings, text storage, React UI, Docker, AWS deployment | ✅ Done |
 
 ## Results: SIFT1M
 
@@ -102,7 +138,11 @@ Run the server (port 8080):
 | `GET` | `/collections` | – | all collections |
 | `GET` | `/collections/{name}` | – | `{"name":"docs","dimension":3,"size":4}` |
 | `POST` | `/collections/{name}/vectors` | `{"vectors":[[1,0,0],[0,1,0]]}` | `201` + `{"ids":[0,1]}` |
-| `POST` | `/collections/{name}/search` | `{"vector":[1,0.1,0],"k":2}` (`"ef"` optional) | `{"results":[{"id":0,"distance":0.01}, …]}` |
+| `POST` | `/collections/{name}/search` | `{"vector":[1,0.1,0],"k":2}` (`"ef"` optional) | `{"results":[{"id":0,"distance":0.01,"text":null}, …]}` |
+| `POST` | `/collections/{name}/documents` | `{"texts":["How to bake bread","Stock market news"]}` | `201` + `{"ids":[0,1]}` (embeds each text, stores vector + text) |
+| `POST` | `/collections/{name}/query` | `{"text":"homemade loaf recipe","k":3}` (`"ef"` optional) | `{"results":[{"id":0,"distance":0.82,"text":"How to bake bread"}, …]}` |
+
+`/vectors` also accepts an optional `"texts"` list alongside the vectors. Text endpoints need a collection with dimension 384 (the model's output size).
 
 Example:
 
@@ -118,25 +158,43 @@ curl -X POST localhost:8080/collections/docs/search -H "Content-Type: applicatio
 # {"results":[{"id":0,"distance":0.010000001},{"id":3,"distance":0.80999994}]}
 ```
 
-**Errors** return JSON `{"error": "..."}` with the right status code: `404` unknown collection, `409` name already taken, `400` bad input (wrong dimension, `k ≤ 0`, missing fields, unsafe name).
+**Errors** return JSON `{"error": "..."}` with the right status code: `404` unknown collection, `409` name already taken, `400` bad input (wrong dimension, `k ≤ 0`, missing fields, unsafe name), `401` write without a valid API key, `503` embedding model not available.
 
 **Design:**
 - **Engine stays a library.** `com.hopper` has no Spring dependency. All web code lives in `com.hopper.server`.
 - **Concurrency:** each collection is guarded by its own lock, so requests to one collection run one at a time while different collections run in parallel. The collection map is a `ConcurrentHashMap`.
 - **All-or-nothing batches:** every vector in a batch is checked before any is added, so a bad vector can't leave a batch half-inserted.
 - **Safe names:** collection names become filenames, so only `[A-Za-z0-9_-]` is allowed, which blocks path traversal (`../`).
+- **Protected writes:** when `HOPPER_WRITE_TOKEN` is set, every request that changes data needs a matching `X-Api-Key` header (compared in constant time); searching stays open. A Spring `HandlerInterceptor` enforces this for all endpoints, treating anything that isn't a read as a write, so new endpoints are protected by default. With no token set (local development, tests) everything is open.
+- **Lazy model loading:** the embedding model loads on the first text request, not at startup, so the server (and CI, which doesn't have the 90 MB model) runs without it; text endpoints return `503` until it's available.
+- **Embedding happens outside the collection lock**, so the slow part (running the model) doesn't block other requests to the same collection.
 
 ### Durability: snapshots + write-ahead log
 
-Each collection is stored as `<name>.hnsw` (snapshot) and `<name>.wal` (write-ahead log) in `data/collections/` (configurable with `hopper.data-dir`).
+Each collection is stored as `<name>.hnsw` (index snapshot), `<name>.text` (texts snapshot) and `<name>.wal` (write-ahead log) in `data/collections/` (configurable with `hopper.data-dir`).
 
 - **Write-ahead:** every batch is appended to the log and `fsync`ed **before** it is added to the in-memory index, so a vector that was acknowledged is on disk.
 - **Recovery:** on startup, each collection loads its snapshot and replays the log on top. Because the RNG seed is stored, replaying builds exactly the same graph.
 - **Snapshots** are written on clean shutdown and after recovery; the log is then emptied.
 - **Torn writes:** a half-written entry at the end of the log (crash mid-write) is ignored; that request was never acknowledged.
 - **No duplicates:** each log entry stores the id its batch starts at, so entries already in the snapshot (crash between saving the snapshot and emptying the log) are skipped.
+- **Two snapshot files, one log:** the index and the texts are saved separately, so a crash can leave one newer than the other. On replay each catches up on its own, applying only the log entries it doesn't have yet.
 
-Verified by adding a vector, killing the server with `kill -9`, and restarting: the vector was recovered.
+Verified by adding a vector, killing the server with `kill -9`, and restarting: the vector was recovered. Automated tests simulate each crash case (see Testing).
+
+## Deployment
+
+The whole app ships as **one Docker image** built in three stages:
+
+1. **Node** builds the React UI into static files.
+2. **JDK + Gradle** builds the Spring Boot jar with the UI inside it, so one server serves both the page and the API from one address (no CORS).
+3. **JRE runtime** with the jar and the embedding model, running as a non-root user, with `data/` on a Docker volume so collections survive container restarts and redeploys.
+
+Notes:
+- **Cross-platform builds:** the image is built on an Apple Silicon (Arm) Mac for an x86 server. The two build stages use `--platform=$BUILDPLATFORM` and run natively, since their output (static files, a jar) is chip-independent; only the runtime stage is built for `linux/amd64`. The image is shipped with `docker save | gzip | ssh … docker load`, so the small server never has to build it.
+- **Not Alpine:** ONNX Runtime and the tokenizer ship native code built for glibc, so the runtime uses Ubuntu-based Temurin images.
+- **Server:** AWS EC2 t3.micro (2 vCPU, 1 GiB) in Sydney, Ubuntu 24.04, with an Elastic IP. Java's heap is capped at 384 MB so Java plus the model fit in 1 GiB, with 2 GB of swap as a safety net. `--restart unless-stopped` brings Hopper back after crashes or reboots.
+- **Security:** SSH is open only to my IP; HTTP is public. Writes need the API key, which lives in a `chmod 600` env file on the server and is passed with `--env-file`, so it's never in the code, the image or shell history.
 
 ## Engineering notes
 
@@ -167,8 +225,14 @@ Recall was unchanged, and all tests still pass.
   - **`CollectionController`**: the REST endpoints. **`HealthController`**: `GET /health`.
   - **`CollectionManager`**: all collections by name; loads them on startup and snapshots them on shutdown.
   - **`Collection`**: one named, thread-safe HNSW index with its snapshot file and write-ahead log.
-  - **`WriteAheadLog`**: append-only, `fsync`ed log of added vectors.
-  - **`ApiExceptionHandler`**: maps exceptions to `400` / `404` / `409` JSON errors.
+  - **`WriteAheadLog`**: append-only, `fsync`ed log of added vectors and their texts.
+  - **`TextStore`**: saves and loads the text attached to each vector id.
+  - **`DocumentController`**: text endpoints (`/documents`, `/query`). **`EmbeddingService`**: shares one lazily loaded embedding model.
+  - **`WriteGuard`**: API-key check for writes on public servers.
+  - **`ApiExceptionHandler`**: maps exceptions to `400` / `404` / `409` / `503` JSON errors.
+- **`embedding.Embedder`**: text → 384-number unit vector with all-MiniLM-L6-v2 (tokenize, run the ONNX model, mean-pool, normalise).
+- **`demo.LoadNews`**: loads the AG News demo set through the REST API in batches of 64 (CSV parsing, dataset clean-up, JSON escaping).
+- **`frontend/`**: React + TypeScript (Vite) search page with example queries, an `ef` slider and similarity scores.
 - **`Distance`**: squared Euclidean (L2) distance, including no-copy versions that read directly from the flat storage array.
 - **`FlatVectors`**: stores all vectors in **one contiguous `float[]`** (vector `id` starts at `id × dimension`). It grows by doubling. A primitive array avoids per-number object overhead and keeps data cache-friendly.
 - **`BruteForceIndex`**: exact k-nearest-neighbour search with a max-heap (O(n log k)). It is the correctness reference ("answer key") for HNSW, and the speed baseline.
@@ -180,7 +244,7 @@ Recall was unchanged, and all tests still pass.
 
 ## Testing
 
-60 JUnit 5 tests, including:
+78 JUnit 5 tests (tests that need the SIFT data or the embedding model skip automatically when those files aren't present, e.g. in CI), including:
 
 - **Brute force vs official ground truth:** returns exactly the official top-10 neighbours for all 100 siftsmall queries.
 - **SEARCH-LAYER on hand-built graphs:** a chain graph traced by hand, and a fully connected graph where the result must equal brute force exactly.
@@ -188,6 +252,9 @@ Recall was unchanged, and all tests still pass.
 - **HNSW on siftsmall:** recall@10 ≥ 95% at `ef = 100` (measured: 99.8%).
 - **Persistence:** save → load gives an identical graph and identical search results; adding after a load matches never having saved; truncated, foreign and corrupted files are rejected.
 - **REST API:** starts the real server on a random port with a temporary data folder, and checks create → add → search end to end, plus `404`, `409`, `400` (wrong dimension, `k = 0`, missing vector, unsafe name) and that a rejected batch adds nothing.
+- **Write-ahead log:** simulated crashes recover every vector with identical search results; a half-written entry is ignored; a crash mid-save doesn't add vectors twice; texts (including non-English characters) come back, and catch up if the crash hit between the two snapshot files.
+- **Embeddings:** vectors are 384 numbers of length 1, deterministic, and similar meanings are clearly closer than unrelated ones; end to end, "homemade loaf recipe" finds "How to bake sourdough bread at home" with no shared words.
+- **Write protection:** a server started with a key rejects writes with no key or a wrong key (`401`), accepts them with the right key, and keeps reads and searches open.
 - **Bug-injection check:** removing the reverse link in INSERT drops recall to 0% and fails 4 tests, which confirms the tests catch real graph bugs.
 
 ## Design decisions
@@ -198,6 +265,7 @@ Recall was unchanged, and all tests still pass.
 - **Flat primitive storage**: one allocation, fewer objects for the garbage collector, sequential memory access.
 - **Fixed-capacity link arrays**: HNSW caps links per node, so each node's neighbour lists are plain `int[]` arrays that never need to grow.
 - **Heuristic neighbour selection**: needed for good recall on clustered, real-world data.
+- **Local embeddings**: a small model (22M parameters, 90 MB) running in-process keeps the demo free, private and independent of external APIs.
 
 ## Project structure
 
@@ -219,26 +287,60 @@ src/main/java/com/hopper/
     Collection.java                thread-safe named index + snapshot + write-ahead log
     WriteAheadLog.java             append-only fsynced log
     CollectionInfo.java            JSON summary of a collection
-    ApiExceptionHandler.java       exceptions → 400/404/409
+    DocumentController.java        text endpoints: /documents, /query
+    EmbeddingService.java          shared, lazily loaded embedding model
+    TextStore.java                 text for each vector id
+    Hit.java                       search result with text
+    WriteGuard.java, WebConfig.java   API key for writes
+    ApiExceptionHandler.java       exceptions → 400/404/409/503
+  embedding/
+    Embedder.java                  text → 384-d unit vector (all-MiniLM-L6-v2 via ONNX Runtime)
+  demo/
+    LoadNews.java                  loads the AG News demo set through the API
 src/test/java/com/hopper/
   …                      JUnit 5 tests for every class
   server/HopperApiTest.java        end-to-end REST API tests
 benchmarks/
   faiss_baseline.py      FAISS comparison script
   plot_results.py        draws the recall-vs-speed chart from results/
+frontend/                React + TypeScript search UI (Vite)
 docs/
   recall-vs-qps-sift.png
+  demo.png
+Dockerfile               3-stage build: React → jar → runtime with the model
 ```
 
 ## Getting started
 
-**Requirements:** Java 21+ (the Gradle wrapper downloads Gradle automatically)
+**Requirements:** Java 21+ (the Gradle wrapper downloads Gradle automatically). Docker for the demo image; Node.js to work on the UI.
 
 ```bash
 git clone https://github.com/Sun-Hongyi/Hopper.git
 cd Hopper
 ./gradlew test
-./gradlew bootRun        # start the server on localhost:8080
+```
+
+### Run the semantic-search demo with Docker
+
+```bash
+docker build -t hopper .
+docker run -d --name hopper -p 8080:8080 -v hopper-data:/app/data hopper
+
+mkdir -p data
+curl -L -o data/ag_news_test.csv https://raw.githubusercontent.com/mhjabreel/CharCnn_Keras/master/data/ag_news_csv/test.csv
+./gradlew loadDemo        # embeds and loads 7,600 articles (about a minute)
+```
+
+Open http://localhost:8080. On a server with `HOPPER_WRITE_TOKEN` set, export the same variable before `loadDemo`.
+
+### Run without Docker
+
+```bash
+mkdir -p models/all-MiniLM-L6-v2
+curl -L -o models/all-MiniLM-L6-v2/model.onnx https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/onnx/model.onnx
+curl -L -o models/all-MiniLM-L6-v2/tokenizer.json https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/tokenizer.json
+./gradlew bootRun                         # API on localhost:8080
+cd frontend && npm install && npm run dev # UI on localhost:5173 (in a second terminal)
 ```
 
 ### Datasets
@@ -292,10 +394,16 @@ python benchmarks/plot_results.py
 - [x] Write-ahead log for crash recovery
 - [ ] Metadata (payloads) and filtered search
 - [ ] Read/write locks so searches on the same collection can run in parallel
-- [ ] Full-stack semantic-search demo, deployed on AWS
+- [x] Local text embeddings (all-MiniLM-L6-v2) and text stored with each vector
+- [x] React search UI, Docker image, deployed on AWS EC2 with API-key-protected writes
+- [ ] Delete endpoint for collections
+- [ ] Show recall against exact search next to each query in the UI
+- [ ] HTTPS with a domain name
 
 ## References
 
 - Malkov & Yashunin, *Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs* ([arXiv:1603.09320](https://arxiv.org/abs/1603.09320))
 - Jégou et al., Texmex SIFT datasets
 - [FAISS](https://github.com/facebookresearch/faiss), used for comparison only
+- [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) sentence-embedding model (Sentence Transformers)
+- AG News dataset (Zhang, Zhao & LeCun, *Character-level Convolutional Networks for Text Classification*, 2015)
