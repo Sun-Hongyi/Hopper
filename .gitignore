@@ -14,3 +14,4 @@ data/
 .venv/
 *.pdf
 target/
+models/
