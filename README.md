@@ -155,7 +155,7 @@ curl -X POST localhost:8080/collections/docs/vectors -H "Content-Type: applicati
 
 curl -X POST localhost:8080/collections/docs/search -H "Content-Type: application/json" \
   -d '{"vector":[1,0.1,0],"k":2}'
-# {"results":[{"id":0,"distance":0.010000001},{"id":3,"distance":0.80999994}]}
+# {"results":[{"id":0,"distance":0.010000001,"text":null},{"id":3,"distance":0.80999994,"text":null}]}
 ```
 
 **Errors** return JSON `{"error": "..."}` with the right status code: `404` unknown collection, `409` name already taken, `400` bad input (wrong dimension, `k ≤ 0`, missing fields, unsafe name), `401` write without a valid API key, `503` embedding model not available.
@@ -382,23 +382,13 @@ python benchmarks/plot_results.py
 
 ## Roadmap
 
-- [x] Distance, storage, brute-force search, dataset loader, recall
-- [x] HNSW index, target recall@10 ≥ 95% on siftsmall (achieved 99.8%)
-- [x] SIFT1M benchmarks: build time, QPS, p50/p99 latency, memory, recall-vs-speed
-- [x] Comparison with FAISS on the same machine
-- [x] Performance: no-copy distance reads, primitive visited set
-- [ ] SIMD distance with Java's Vector API; primitive heaps
-- [ ] Multi-threaded index construction
-- [x] Persistence: save/load snapshots (crash-safe writes, validated reads)
-- [x] REST API with named collections, error handling and per-collection locking
-- [x] Write-ahead log for crash recovery
-- [ ] Metadata (payloads) and filtered search
-- [ ] Read/write locks so searches on the same collection can run in parallel
-- [x] Local text embeddings (all-MiniLM-L6-v2) and text stored with each vector
-- [x] React search UI, Docker image, deployed on AWS EC2 with API-key-protected writes
-- [ ] Delete endpoint for collections
-- [ ] Show recall against exact search next to each query in the UI
-- [ ] HTTPS with a domain name
+**Done:** distance, storage and brute-force baseline · HNSW index (99.8% recall@10 on siftsmall) · SIFT1M benchmarks and FAISS comparison · allocation-free search path · crash-safe snapshots · REST API with named collections and per-collection locking · write-ahead log for crash recovery · local text embeddings with text stored per vector · React UI, Docker image and AWS deployment with API-key-protected writes
+
+**Future work:**
+- **Speed:** SIMD distance with Java's Vector API, primitive heaps, and multi-threaded index building, to close the ~2.3× throughput gap with FAISS
+- **Concurrency:** read/write locks so searches on the same collection run in parallel
+- **Features:** metadata with filtered search, a delete endpoint, and recall against exact search shown in the UI
+- **Deployment:** HTTPS with a domain name
 
 ## References
 
